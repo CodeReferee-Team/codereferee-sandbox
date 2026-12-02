@@ -90,9 +90,31 @@ class ExecutionPlanTests(unittest.TestCase):
         self.assertNotIn('hostPath', manifest)
 
     def test_multi_service_compose_does_not_silently_choose_a_target(self):
-        self.write('compose.yaml', 'services:\n  a: {build: .}\n  b: {build: .}\n')
-        with self.assertRaises(ConfigurationRequired):
+        self.write('compose.yaml', '''services:
+  frontend:
+    build: ./frontend
+    ports: ["3000:3000"]
+  server:
+    build: {context: ./server, dockerfile: Containerfile}
+    ports: ["8080:8080"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+  jobs:
+    build: ./jobs
+''')
+        with self.assertRaises(ConfigurationRequired) as raised:
             resolve_plan(self.root)
+        self.assertEqual(raised.exception.candidates, [
+            {'service': 'frontend', 'buildContext': './frontend', 'dockerfile': 'frontend/Dockerfile',
+             'ports': [3000], 'healthPath': None, 'selectable': True, 'recommended': False,
+             'evidence': ['Compose target port 3000']},
+            {'service': 'server', 'buildContext': './server', 'dockerfile': 'server/Containerfile',
+             'ports': [8080], 'healthPath': '/health', 'selectable': True, 'recommended': True,
+             'evidence': ['Compose target port 8080', 'HTTP healthcheck /health']},
+            {'service': 'jobs', 'buildContext': './jobs', 'dockerfile': 'jobs/Dockerfile',
+             'ports': [], 'healthPath': None, 'selectable': False, 'recommended': False,
+             'evidence': ['No declared HTTP port']},
+        ])
 
     def test_compose_without_build_target_falls_through_to_repository_detection(self):
         # DB만 띄우는 Compose(spring-petclinic 등)나 배포 이미지를 당겨 쓰는 Compose는

@@ -11,6 +11,7 @@ import secrets
 import shlex
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -28,7 +29,9 @@ except ModuleNotFoundError:  # Python 3.10 호스트. Poetry 비패키지 감지
 
 
 class ConfigurationRequired(ValueError):
-    pass
+    def __init__(self, message: str, *, candidates: list[dict[str, Any]] | None = None):
+        super().__init__(message)
+        self.candidates = candidates or []
 
 
 def inside(repository: Path, relative: str) -> Path:
@@ -457,6 +460,44 @@ def normalize_dependencies(dependencies: dict, repository: Path | None = None) -
     return result
 
 
+def compose_candidates(services: dict[str, dict]) -> list[dict[str, Any]]:
+    candidates = []
+    for name, app in services.items():
+        if 'build' not in app:
+            continue
+        build = app['build']
+        context = build if isinstance(build, str) else build.get('context', '.') if isinstance(build, dict) else '.'
+        dockerfile = 'Dockerfile' if isinstance(build, str) else build.get('dockerfile', 'Dockerfile') if isinstance(build, dict) else 'Dockerfile'
+        ports = []
+        for value in app.get('ports', []) if isinstance(app.get('ports', []), list) else []:
+            if isinstance(value, dict) and str(value.get('target', '')).isdigit() and value.get('protocol', 'tcp') == 'tcp':
+                ports.append(int(value['target']))
+            elif re.fullmatch(r'(?:[0-9.:]+:)?\d+(?:/tcp)?', str(value)):
+                ports.append(int(str(value).split(':')[-1].removesuffix('/tcp')))
+        exposed = app.get('expose', [])
+        if not ports and isinstance(exposed, list):
+            ports = [int(value) for value in exposed if not isinstance(value, bool) and str(value).isdigit()]
+        ports = sorted(set(ports))
+        health_path = None
+        healthcheck = app.get('healthcheck', {})
+        test = healthcheck.get('test') if isinstance(healthcheck, dict) else None
+        command = ' '.join(str(value) for value in test) if isinstance(test, list) else str(test or '')
+        url = re.search(r'https?://[^\s"\']+', command)
+        if url:
+            health_path = urlsplit(url.group()).path or '/'
+        evidence = ([f'Compose target port {port}' for port in ports] or ['No declared HTTP port'])
+        if health_path:
+            evidence.append(f'HTTP healthcheck {health_path}')
+        candidates.append({'service': str(name), 'buildContext': str(context),
+                           'dockerfile': str(Path(str(context)) / str(dockerfile)),
+                           'ports': ports, 'healthPath': health_path, 'selectable': len(ports) == 1,
+                           'recommended': False, 'evidence': evidence})
+    recommended = [candidate for candidate in candidates if candidate['selectable'] and candidate['healthPath']]
+    if len(recommended) == 1:
+        recommended[0]['recommended'] = True
+    return candidates
+
+
 def compose_plan(repository: Path, data: dict, filename: str) -> dict:
     services = data.get('services', {})
     if not isinstance(services, dict) or any(not isinstance(config, dict) for config in services.values()):
@@ -464,7 +505,8 @@ def compose_plan(repository: Path, data: dict, filename: str) -> dict:
     candidates = [(name, config) for name, config in services.items()
                   if isinstance(config, dict) and 'build' in config]
     if len(candidates) != 1:
-        raise ConfigurationRequired('Compose requires exactly one buildable HTTP service; select the target in validation.yaml.')
+        raise ConfigurationRequired('Compose requires exactly one buildable HTTP service; select the target in validation.yaml.',
+                                    candidates=compose_candidates(services))
     name, app = candidates[0]
     unsafe = {'privileged', 'network_mode', 'pid', 'devices', 'cap_add', 'env_file', 'secrets'} & set(app)
     if unsafe:

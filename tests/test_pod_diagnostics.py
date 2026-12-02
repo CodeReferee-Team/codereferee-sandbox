@@ -178,7 +178,9 @@ class PodDiagnosticsTests(unittest.TestCase):
                  patch.object(deploy, 'parse_args', return_value=args), \
                  patch.object(deploy, 'clone', side_effect=clone), \
                  patch.object(deploy, 'run', return_value=subprocess.CompletedProcess([], 0, 'a' * 40, '')), \
-                 patch.object(deploy, 'resolve_plan', side_effect=ConfigurationRequired('select service')) as resolve, \
+                 patch.object(deploy, 'resolve_plan', side_effect=ConfigurationRequired('select service', candidates=[
+                     {'service': 'server', 'ports': [8080], 'selectable': True}
+                 ])) as resolve, \
                  patch.object(deploy, 'verify_repository', return_value={}) as verify:
                 output = io.StringIO()
                 with redirect_stdout(output):
@@ -189,6 +191,9 @@ class PodDiagnosticsTests(unittest.TestCase):
             result = json.loads(output.getvalue())['result']
             self.assertEqual(result['exitCode'], 89)
             self.assertTrue(result['sandboxReport']['configuration_required'])
+            self.assertEqual(result['sandboxReport']['configuration_candidates'], [
+                {'service': 'server', 'ports': [8080], 'selectable': True}
+            ])
 
 
 if __name__ == '__main__':
