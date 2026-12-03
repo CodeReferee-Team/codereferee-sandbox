@@ -241,6 +241,8 @@ def main() -> int:
             (checks or {}).get('exit_code', 1))
         report = dict(checks or {}, schema_version='sandbox-result.v1', outcome='failed', failed_step=stage,
             configuration_required=isinstance(exc, ConfigurationRequired))
+        if isinstance(exc, ConfigurationRequired) and exc.candidates:
+            report['configuration_candidates'] = exc.candidates
         if group_state.get('service'):
             report['failed_service'] = group_state['service']
             if group_state.get('service_repositories'):
